@@ -645,6 +645,17 @@ function drop(id){
 }
 
 /* ===== الشبكة ===== */
+const PEER_CFG={
+  config:{
+    iceServers:[
+      {urls:'stun:stun.l.google.com:19302'},
+      {urls:'stun:stun1.l.google.com:19302'},
+      {urls:'turn:openrelay.metered.ca:80',username:'openrelayproject',credential:'openrelayproject'},
+      {urls:'turn:openrelay.metered.ca:443',username:'openrelayproject',credential:'openrelayproject'},
+      {urls:'turn:openrelay.metered.ca:443?transport=tcp',username:'openrelayproject',credential:'openrelayproject'}
+    ]
+  }
+};
 function start(host,tries=1){
   const name=$('name').value.trim(),room=$('join').value.trim().toUpperCase();
   if(busy&&tries===1)return;
@@ -654,13 +665,13 @@ function start(host,tries=1){
   busy=true;const b=$(host?'bc':'bj'),label=host?'إنشاء غرفة (مضيف)':'الانضمام لغرفة';
   b.textContent='جارٍ الاتصال…';$('bc').disabled=$('bj').disabled=true;
   code=host?mix('ABCDEFGHJKMNPQRSTUVWXYZ23456789').slice(0,4).join(''):room;
-  const pr=peer=host?new Peer(PRE+code):new Peer();let over=false,ready=false;
+  const pr=peer=host?new Peer(PRE+code,PEER_CFG):new Peer(PEER_CFG);let over=false,ready=false,hb=null;
   const fail=(msg,again=true)=>{
-    if(over||ready)return;over=true;clearTimeout(to);pr.destroy();
+    if(over||ready)return;over=true;clearTimeout(to);clearInterval(hb);pr.destroy();
     if(again&&tries<3)return start(host,tries+1);
     busy=false;b.textContent=label;$('bc').disabled=$('bj').disabled=false;toast(msg);
   };
-  const to=setTimeout(()=>fail('تعذّر الاتصال، جرّب مرة ثانية'),10000);
+  const to=setTimeout(()=>fail('تعذّر الاتصال، تأكد أن المضيف فاتح الصفحة والإنترنت شغال'),15000);
   pr.on('error',e=>fail(e.type==='peer-unavailable'?'لا توجد غرفة بهذا الكود':'خطأ في الاتصال: '+e.type,e.type!=='peer-unavailable'));
   pr.on('disconnected',()=>ready&&!pr.destroyed&&pr.reconnect());
   pr.on('open',()=>{
@@ -669,15 +680,17 @@ function start(host,tries=1){
       ready=true;clearTimeout(to);isHost=true;P=[{id:'h',name,av,score:0}];sync();
       watch();
       pr.on('connection',c=>{
-        c.on('open',()=>join(c));
+        if(c.open)join(c);else c.on('open',()=>join(c));
         c.on('data',m=>{const p=by(c.peer);if(!m||!p)return;p.seen=Date.now();if(m.a!=='pong')handle(c.peer,m)});
         c.on('close',()=>drop(c.peer));
       });
     }else{
       conn=pr.connect(PRE+code,{reliable:true,metadata:{name,av}});
       let last=Date.now(),beat=Date.now(),left_=false;
-      const leave=()=>{if(left_||!ready)return;left_=true;toast('انقطع اتصالك وخرجت من اللعبة، ارجع بنفس الاسم والكود');setTimeout(()=>location.reload(),2500)};
-      setInterval(()=>{const now=Date.now();if(now-beat>6000)last=now;beat=now;if(now-last>15000)leave()},2000);
+      const leave=()=>{if(left_||!ready)return;left_=true;clearInterval(hb);toast('انقطع اتصالك وخرجت من اللعبة، ارجع بنفس الاسم والكود');setTimeout(()=>location.reload(),2500)};
+      hb=setInterval(()=>{const now=Date.now();if(now-beat>6000)last=now;beat=now;if(now-last>15000)leave()},2000);
+      conn.on('error',()=>fail('فشل الاتصال المباشر بالمضيف'));
+      conn.on('iceStateChanged',st=>{if(st==='failed'||st==='disconnected')fail('تعذّر تأسيس اتصال بين الجهازين (فشل WebRTC)')});
       conn.on('data',m=>{
         last=Date.now();
         if(m.t==='no'){conn.off('close');return fail(m.why,false)}
@@ -686,7 +699,7 @@ function start(host,tries=1){
         if(!ready){ready=true;clearTimeout(to);try{localStorage.setItem('akoub',JSON.stringify({name,room}))}catch{}}
         onMsg(m);
       });
-      conn.on('close',leave);
+      conn.on('close',()=>{if(!ready)fail('أُغلق الاتصال قبل الدخول للغرفة');else leave()});
     }
   });
 }
